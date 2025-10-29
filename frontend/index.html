@@ -1,0 +1,245 @@
+
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Digital Goods & NFT Marketplace (Minimal)</title>
+    <script src="https://cdn.jsdelivr.net/npm/ethers@6.9.0/dist/ethers.min.js"></script>
+    <script src="./config.js"></script>
+    <style>
+      body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 24px; }
+      .card { border: 1px solid #ddd; border-radius: 10px; padding: 16px; margin: 12px 0; }
+      input, textarea { width: 100%; padding: 8px; margin: 6px 0 12px; }
+      button { padding: 8px 12px; cursor: pointer; }
+      .row { display: flex; gap: 16px; }
+      .col { flex: 1; }
+      img { max-width: 100%; border-radius: 8px; }
+      .small { font-size: 12px; color: #555; }
+      .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; }
+      .badge { background: #efefef; padding: 2px 6px; border-radius: 6px; font-size: 12px; }
+      .muted { color: #666; }
+      pre { background: #fafafa; padding: 8px; border-radius: 8px; overflow-x: auto; }
+    </style>
+  
+  <link rel="stylesheet" href="styles.css">
+</head>
+  <body>
+    <h1>🎮 Digital Goods & NFT Marketplace — Demo</h1>
+    <p class="muted">Connect your wallet (MetaMask), deploy the contracts in Remix, then paste the addresses in <code>config.js</code>.</p>
+
+    <div class="card">
+      <button id="btnConnect">🔗 Connect Wallet</button>
+      <span id="addr" class="badge"></span>
+    </div>
+
+    <div class="row">
+      <div class="col">
+        <div class="card">
+          <h3>1) Mint NFT (ERC-721)</h3>
+          <label>Token URI (IPFS or HTTPS JSON)</label>
+          <input id="mintTokenURI" placeholder="e.g., https://ipfs.io/ipfs/..../metadata.json" />
+          <button id="btnMint">Mint</button>
+          <div id="mintStatus" class="small"></div>
+        </div>
+
+        <div class="card">
+          <h3>2) Approve Marketplace</h3>
+          <label>Token ID</label>
+          <input id="approveTokenId" placeholder="e.g., 1" />
+          <button id="btnApprove">Approve token to Marketplace</button>
+          <div class="small">Or call setApprovalForAll in Remix.</div>
+          <div id="approveStatus" class="small"></div>
+        </div>
+
+        <div class="card">
+          <h3>3) List Item</h3>
+          <label>Token ID</label>
+          <input id="listTokenId" placeholder="e.g., 1" />
+          <label>Price (ETH)</label>
+          <input id="listPriceEth" placeholder="e.g., 0.01" />
+          <button id="btnList">List</button>
+          <div id="listStatus" class="small"></div>
+        </div>
+
+        <div class="card">
+          <h3>4) Buy by Listing ID</h3>
+          <label>Listing ID</label>
+          <input id="buyListingId" placeholder="e.g., 1" />
+          <button id="btnBuy">Buy</button>
+          <div id="buyStatus" class="small"></div>
+        </div>
+      </div>
+
+      <div class="col">
+        <div class="card">
+          <h3>⚙️ Backend Auth (Optional)</h3>
+          <label>Email</label><input id="email" value="merchant@example.com"/>
+          <label>Password</label><input id="password" type="password" value="secret123"/>
+          <label>Role</label>
+          <select id="role"><option>buyer</option><option selected>merchant</option></select>
+          <button id="btnRegister">Register</button>
+          <button id="btnLogin">Login</button>
+          <div id="authStatus" class="small"></div>
+        </div>
+
+        <div class="card">
+          <h3>🛍️ Create Product (off-chain)</h3>
+          <label>Name</label><input id="pname" placeholder="e.g., Dragon Slayer Skin"/>
+          <label>Description</label><textarea id="pdesc"></textarea>
+          <label>Image URL</label><input id="pimg" placeholder="https://..."/>
+          <label>3D Model URL (optional)</label><input id="p3d" placeholder="https://...glb"/>
+          <label>NFT Contract</label><input id="pnft" placeholder="0x..." />
+          <label>Token ID</label><input id="ptoken" placeholder="1" />
+          <label>Price (wei)</label><input id="pwei" placeholder="10000000000000000" />
+          <button id="btnCreateProduct">Create</button>
+          <div id="createStatus" class="small"></div>
+        </div>
+
+        <div class="card">
+          <h3>🔎 Catalog</h3>
+          <button id="btnLoadProducts">Load Products</button>
+          <div id="products" class="grid"></div>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      const backendBase = 'http://localhost:4000';
+      let signer, account, provider;
+      let authToken = null;
+
+      const nftAbi = [
+        "function mintItem(string tokenURI) public returns (uint256)",
+        "function approve(address to, uint256 tokenId) public",
+        "function setApprovalForAll(address operator, bool approved) public",
+        "function ownerOf(uint256 tokenId) public view returns (address)",
+        "function getApproved(uint256 tokenId) public view returns (address)"
+      ];
+      const marketAbi = [
+        "function feePercent() view returns (uint256)",
+        "function listItem(address nft, uint256 tokenId, uint256 priceWei) external",
+        "function buy(uint256 listingId) external payable",
+        "event Listed(uint256 indexed listingId, address indexed seller, address nft, uint256 tokenId, uint256 priceWei)",
+        "event Sold(uint256 indexed listingId, address indexed buyer)"
+      ];
+
+      const el = id => document.getElementById(id);
+      const fmt = (s) => s.replace(/</g,'&lt;').replace(/>/g,'&gt;');
+
+      async function connect() {
+        if (!window.ethereum) return alert('Install MetaMask');
+        provider = new ethers.BrowserProvider(window.ethereum);
+        signer = await provider.getSigner();
+        account = await signer.getAddress();
+        el('addr').textContent = account;
+      }
+
+      async function mint() {
+        const tokenURI = el('mintTokenURI').value.trim();
+        if (!tokenURI) return alert('tokenURI required');
+        const nft = new ethers.Contract(CONFIG.NFT_ADDRESS, nftAbi, signer);
+        const tx = await nft.mintItem(tokenURI);
+        el('mintStatus').textContent = 'Minting... ' + tx.hash;
+        const rc = await tx.wait();
+        el('mintStatus').textContent = 'Minted! TX: ' + tx.hash;
+      }
+
+      async function approve() {
+        const tokenId = el('approveTokenId').value.trim();
+        const nft = new ethers.Contract(CONFIG.NFT_ADDRESS, nftAbi, signer);
+        const tx = await nft.approve(CONFIG.MARKETPLACE_ADDRESS, tokenId);
+        el('approveStatus').textContent = 'Approving... ' + tx.hash;
+        await tx.wait();
+        el('approveStatus').textContent = 'Approved!';
+      }
+
+      async function listItem() {
+        const tokenId = el('listTokenId').value.trim();
+        const priceEth = el('listPriceEth').value.trim();
+        const priceWei = ethers.parseEther(priceEth);
+        const market = new ethers.Contract(CONFIG.MARKETPLACE_ADDRESS, marketAbi, signer);
+        const tx = await market.listItem(CONFIG.NFT_ADDRESS, tokenId, priceWei);
+        el('listStatus').textContent = 'Listing... ' + tx.hash;
+        await tx.wait();
+        el('listStatus').textContent = 'Listed!';
+      }
+
+      async function buy() {
+        const listingId = el('buyListingId').value.trim();
+        const market = new ethers.Contract(CONFIG.MARKETPLACE_ADDRESS, marketAbi, signer);
+        // You'd usually fetch price; for demo we just let user specify value in prompt
+        const valueEth = prompt('Enter value (ETH) to send');
+        const tx = await market.buy(listingId, { value: ethers.parseEther(valueEth) });
+        el('buyStatus').textContent = 'Buying... ' + tx.hash;
+        await tx.wait();
+        el('buyStatus').textContent = 'Bought!';
+      }
+
+      // Backend helpers
+      async function register() {
+        const r = await fetch(backendBase + '/api/auth/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: el('email').value, password: el('password').value, role: el('role').value })
+        });
+        const data = await r.json();
+        if (data.token) { authToken = data.token; el('authStatus').textContent = 'Registered & logged in'; }
+        else { el('authStatus').textContent = JSON.stringify(data); }
+      }
+      async function login() {
+        const r = await fetch(backendBase + '/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: el('email').value, password: el('password').value })
+        });
+        const data = await r.json();
+        if (data.token) { authToken = data.token; el('authStatus').textContent = 'Logged in'; }
+        else { el('authStatus').textContent = JSON.stringify(data); }
+      }
+      async function createProduct() {
+        if (!authToken) return alert('Login first (merchant)');
+        const payload = {
+          name: el('pname').value,
+          description: el('pdesc').value,
+          image_url: el('pimg').value,
+          model3d_url: el('p3d').value,
+          nft_contract: el('pnft').value,
+          token_id: el('ptoken').value,
+          price_wei: el('pwei').value
+        };
+        const r = await fetch(backendBase + '/api/products', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
+          body: JSON.stringify(payload)
+        });
+        const data = await r.json();
+        el('createStatus').textContent = 'Created: ' + JSON.stringify(data);
+      }
+      async function loadProducts() {
+        const r = await fetch(backendBase + '/api/products');
+        const list = await r.json();
+        const dom = list.map(p => `
+          <div class="card">
+            <img src="${fmt(p.image_url||'')}" onerror="this.style.display='none'"/>
+            <h4>${fmt(p.name)}</h4>
+            <div class="small">${fmt(p.description||'')}</div>
+            <div class="small">NFT: <code>${fmt(p.nft_contract||'-')}</code> #${fmt(p.token_id||'-')}</div>
+            <div class="small">Price (wei): ${fmt(p.price_wei||'-')}</div>
+          </div>
+        `).join('');
+        el('products').innerHTML = dom;
+      }
+
+      el('btnConnect').onclick = connect;
+      el('btnMint').onclick = mint;
+      el('btnApprove').onclick = approve;
+      el('btnList').onclick = listItem;
+      el('btnBuy').onclick = buy;
+      el('btnRegister').onclick = register;
+      el('btnLogin').onclick = login;
+      el('btnCreateProduct').onclick = createProduct;
+      el('btnLoadProducts').onclick = loadProducts;
+    </script>
+  </body>
+</html>
